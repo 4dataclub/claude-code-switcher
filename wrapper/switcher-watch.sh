@@ -28,10 +28,24 @@ else
   C_GREEN=""; C_BLUE=""; C_YELLOW=""; C_MAGENTA=""; C_CYAN=""; C_RED=""
 fi
 
+_CLEANED=0
 cleanup() {
-  [[ -n "${SSE_PID:-}" ]]   && kill "$SSE_PID"   2>/dev/null
-  [[ -n "${LOG_PID:-}" ]]   && kill "$LOG_PID"   2>/dev/null
-  [[ -n "${DELEG_PID:-}" ]] && kill "$DELEG_PID" 2>/dev/null
+  # Idempotent: the EXIT trap runs cleanup a second time after a signal handler
+  # already ran it — guard against doing the work twice.
+  [[ "$_CLEANED" == 1 ]] && return
+  _CLEANED=1
+  # Kill the background jobs AND their descendants (curl SSE, docker exec tail,
+  # python parsers). Killing only the subshell PID leaves the grandchildren
+  # behind, which is how stale pollers used to leak.
+  for _p in "${SSE_PID:-}" "${LOG_PID:-}" "${DELEG_PID:-}"; do
+    [[ -n "$_p" ]] || continue
+    pkill -TERM -P "$_p" 2>/dev/null
+    kill  -TERM    "$_p" 2>/dev/null
+  done
+  # docker exec does not forward the signal into the container, so the ROUTER
+  # tail loop would keep running there and accumulate. Reap it by name
+  # (backgrounded + timeout so a slow/unavailable docker never blocks cleanup).
+  timeout 5 docker exec "$ROUTER_CONTAINER" pkill -f 'claude-code-router/logs' >/dev/null 2>&1 &
   rm -f "${HEADER_LOCK}"
   # Scroll-Region zurücksetzen und Cursor ans Ende bewegen
   if [[ -t 1 ]]; then
@@ -40,9 +54,11 @@ cleanup() {
     LINES=$(tput lines 2>/dev/null || echo 24)
     printf '\e[%d;1H\n' "$LINES"
   fi
-  exit 0
 }
-trap cleanup INT TERM
+# HUP + EXIT added: previously cleanup only ran on INT/TERM, so a terminal
+# hangup (or any other exit) left the three background loops orphaned to init.
+trap 'cleanup; exit 0' INT TERM HUP
+trap cleanup EXIT
 
 # ─── Sticky-Header: Status-Text abrufen (nur Text, kein Newline am Ende) ───────
 get_status_text() {
@@ -222,6 +238,9 @@ fi
 (
   curl -sS --no-buffer "$SWITCHER_URL/api/events" 2>/dev/null | \
   while IFS= read -r line; do
+    # Backstop against orphaning: if the main watcher process is gone (e.g. it
+    # was SIGKILLed and the EXIT trap never ran), stop instead of polling forever.
+    kill -0 "$$" 2>/dev/null || break
     maybe_reload
     case "$line" in
       "event:switch"|"event: switch")
@@ -293,7 +312,9 @@ except: pass
         ;;
       "event:chain-promoted"|"event: chain-promoted")
         printf '%s[UI]%s %s↺ Zurück auf Anthropic%s\n' "${C_MAGENTA}" "${C_RESET}" "${C_GREEN}" "${C_RESET}"
-        render_header "$json"
+        # No data line for this event -> poll /api/status instead of passing a
+        # possibly-unset $json (would trip `set -u` and kill the SSE loop).
+        render_header
         ;;
     esac
   done
@@ -306,6 +327,7 @@ SSE_PID=$!
   # (z.B. beim Switch auf einen Nicht-anthropic-Provider, der ccr neu startet).
   # Ohne sie stirbt die docker-exec-Pipe beim Restart und ROUTER bleibt fuer immer stumm.
   while true; do
+  kill -0 "$$" 2>/dev/null || break   # main gone -> stop producer, python sees EOF and exits
   docker exec "$ROUTER_CONTAINER" sh -c '
     while true; do
       LATEST=$(ls -t /root/.claude-code-router/logs/*.log 2>/dev/null | head -1)
@@ -415,6 +437,7 @@ except Exception: print(0)
   LAST_ID="${LAST_ID:-0}"
   HDR_TICK=0
   while true; do
+    kill -0 "$$" 2>/dev/null || break   # main gone -> stop polling instead of orphaning
     NEW=$(curl -fsS --max-time 5 "${CASCADE_URL}/api/stats/calls" 2>/dev/null | LAST_ID="$LAST_ID" python3 -c '
 import sys, os, json, datetime
 last = int(os.environ.get("LAST_ID", "0"))
