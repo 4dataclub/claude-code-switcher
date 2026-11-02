@@ -140,6 +140,11 @@ public class ApiController {
         out.put("pool", sw.path("pool").asText("cloud"));
         out.put("supermodel", sw.path("supermodel").asBoolean(false));
         out.put("localOrchestratorPending", sw.path("localOrchestratorPending").asBoolean(false));
+        // Gesetzt, wenn die aktive Zelle leer lief und die Session deshalb NICHT
+        // neu gepinnt wurde (siehe repinIfActiveCellAffected): das gemeldete Modell
+        // steht dann nicht mehr in seiner Zelle. Ohne das Feld sieht die UI einen
+        // sauberen Status, obwohl Zelle und Session auseinanderlaufen.
+        out.put("sessionStale", sw.path("sessionStale").asBoolean(false));
         out.put("fallback_chain", chain);
         out.put("chain_position", position);
         out.put("chain_exhausted", position >= chain.size());
@@ -1650,6 +1655,12 @@ public class ApiController {
         boolean ok = cascade.patchModel(id, body);
         sse.broadcast("model-updated", Map.of("id", id, "ok", ok));
         if (!ok) return ResponseEntity.ok(Map.of("ok", false, "error", "llm-cascade upstream failed"));
+
+        // llm-cascade nimmt orderIdx ueber PUT nicht an — lokal nachziehen, sonst
+        // meldet der Endpoint ok:true und die Position bleibt, wie sie war.
+        if (body.get("orderIdx") instanceof Number oi) {
+            modelSvc.patchModel(id, Map.of("orderIdx", oi.intValue()));
+        }
 
         // Nach dem Patch erneut lesen — die Kategorie kann sich gerade geändert haben.
         modelSvc.findModelById(id).map(AiModelConfig::getCategory).ifPresent(touched::add);

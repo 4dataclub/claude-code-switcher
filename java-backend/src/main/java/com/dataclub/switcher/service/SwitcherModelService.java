@@ -106,6 +106,13 @@ public class SwitcherModelService {
             if (patch.containsKey("category")) {
                 m.setCategory((String) patch.get("category"));
             }
+            // orderIdx entscheidet, welches Modell Top seiner Zelle ist — llm-cascade
+            // nimmt das Feld ueber PUT /api/models nicht entgegen, also hier lokal
+            // schreiben. Ohne das quittiert der Switcher ein orderIdx-Update mit
+            // ok:true und verwirft es.
+            if (patch.get("orderIdx") instanceof Number oi) {
+                m.setOrderIdx(oi.intValue());
+            }
             return modelRepo.save(m);
         });
     }
