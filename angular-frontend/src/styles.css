@@ -1,1 +1,83 @@
 /* You can add global styles to this file, and also import other style files */
+
+/* ───────────────────────────────────────────────────────────────────────────
+   Supermodell-Matrix: der Orchestrator ist der Chef der Kette und soll auch so
+   aussehen — erste Karte, über die volle Breite, abgesetzt von den vier Rollen
+   darunter.
+
+   Warum global und nicht in der Komponente: die Matrix kommt aus der Library
+   `<ki-supermodel-matrix>`, deren Styles sind component-scoped. Von außen
+   erreichbar ist sie nur über globales CSS. `:first-child` trifft zuverlässig
+   den Orchestrator, weil er im `roles`-Array der Library an Position 0 steht.
+   ─────────────────────────────────────────────────────────────────────────── */
+
+ki-supermodel-matrix .ki-grid > .ki-role-card:first-child {
+  grid-column: 1 / -1;            /* über ALLE Spalten, egal ob 1er- oder 2er-Raster */
+  background: #eef2ff;
+  border: 2px solid #6366f1;
+  padding: 1.15rem 1.25rem;
+  box-shadow: 0 2px 8px rgb(99 102 241 / 18%);
+}
+
+/* „CHEF"-Banderole über dem Titel der Orchestrator-Karte. */
+ki-supermodel-matrix .ki-grid > .ki-role-card:first-child .ki-role-header::before {
+  content: '★ CHEF';
+  display: inline-block;
+  width: 100%;
+  margin-bottom: .35rem;
+  font-size: .7rem;
+  font-weight: 700;
+  letter-spacing: .09em;
+  color: #4338ca;
+}
+
+/* Rollenname der Chef-Karte größer als bei den vier Rollen darunter. */
+ki-supermodel-matrix .ki-grid > .ki-role-card:first-child .ki-role-label {
+  font-size: 1.05rem;
+  color: #312e81;
+}
+
+ki-supermodel-matrix .ki-grid > .ki-role-card:first-child .ki-role-desc {
+  font-size: .8rem;
+  color: #4b5563;
+}
+
+/* ───────────────────────────────────────────────────────────────────────────
+   Cascade-Bereiche: dieselbe Chef-Hervorhebung wie in der Matrix.
+
+   `<ki-cascades-view>` gruppiert nach Pool und rendert je Gruppe ein
+   `grid lg:grid-cols-2` voller `<article>`-Karten. Die erste Karte jeder Gruppe
+   ist der Orchestrator — dafür sortiert `/api/cascades` serverseitig vor.
+
+   Die Regel hängt an `.sw-supermodel-on` (gesetzt auf `<ki-models-page>`, wenn
+   Supermodell AN ist): bei AUS zeigt dieselbe Ansicht die Pool-Kategorien, da
+   wäre die erste Karte NICHT der Orchestrator und die Hervorhebung schlicht
+   falsch.
+   ─────────────────────────────────────────────────────────────────────────── */
+
+.sw-supermodel-on ki-cascades-view .grid > article:first-child {
+  grid-column: 1 / -1;
+  border: 2px solid #6366f1;
+  background: #eef2ff;
+  box-shadow: 0 2px 8px rgb(99 102 241 / 18%);
+}
+
+.sw-supermodel-on ki-cascades-view .grid > article:first-child > header::before {
+  content: '★ CHEF';
+  display: block;
+  margin-bottom: .4rem;
+  font-size: .7rem;
+  font-weight: 700;
+  letter-spacing: .09em;
+  color: #4338ca;
+}
+
+/* Dunkles Theme: Flächen abdunkeln, Rahmen und Banderole bleiben erkennbar. */
+@media (prefers-color-scheme: dark) {
+  .sw-supermodel-on ki-cascades-view .grid > article:first-child {
+    background: #1e1b4b;
+  }
+  .sw-supermodel-on ki-cascades-view .grid > article:first-child > header::before {
+    color: #a5b4fc;
+  }
+}

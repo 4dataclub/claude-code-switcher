@@ -118,6 +118,7 @@ import {
       <!-- Gemeinsame KI-Modell-Seite (Library) — alle Sektionen, identisch zu EduPro.
            Supermodell-Matrix erscheint NUR bei [supermodelOn]=true (Schalter im Modus-Panel). -->
       <ki-models-page
+        [class.sw-supermodel-on]="supermodel()"
         [config]="pageConfig"
         [activePool]="activePool()"
         [displayPool]="displayPool()"
@@ -251,7 +252,7 @@ export class AppComponent implements OnDestroy {
    * Reihenfolge der Kategorie-Sektionen in der Modelle-Tabelle: Pools zuerst,
    * dann die Compound-Matrix Rolle×Pool, `general` ganz hinten.
    */
-  readonly cascadeOrder: string[] = [
+  readonly cascadeOrderBase: string[] = [
     // Pool-gruppiert (cloud → free → local): pro Pool zuerst die AUS-Areas
     // (bare Pool + area-Compounds), dann die AN-Rollen. So folgt die
     // Anzeige-Reihenfolge der neuen Pool-Gruppierung in Tabelle + Cascades.
@@ -267,6 +268,45 @@ export class AppComponent implements OnDestroy {
     // Globaler Fallback ganz hinten
     'general',
   ];
+
+  /**
+   * Anzeige-Reihenfolge für Tabelle + Cascades-View.
+   *
+   * Supermodell AN: der Orchestrator des AKTIVEN Pools steht ganz oben, danach die
+   * Orchestrator-Zellen der übrigen Pools, danach der Rest in Basis-Reihenfolge. So
+   * ist auf jedem Bildschirm sofort sichtbar, wer die Session fährt.
+   * Supermodell AUS: unverändert die Basis-Reihenfolge (Pool-gruppiert).
+   */
+  readonly categoryOrderForView = computed<string[]>(() => {
+    const base = this.cascadeOrderBase;
+    if (!this.supermodel()) return [...base];
+
+    const active = this.activePool();
+    const orchestrators = [
+      `orchestrator-${active}`,
+      ...this.POOLS.filter((p) => p !== active).map((p) => `orchestrator-${p}`),
+    ];
+    return [...orchestrators, ...base.filter((cat) => !orchestrators.includes(cat))];
+  });
+
+  /**
+   * Hinweistext der Orchestrator-Zellen bei Supermodell AN — sagt die Rolle an.
+   *
+   * Die CHEF-Kennzeichnung im TITEL läuft bewusst NICHT hier, sondern über den
+   * `displayName` der Kategorie in der DB: `<ki-cascades-view>` liest Titel allein
+   * aus `/api/categories` und ignoriert den `categoryTitles`-Input — ein Präfix an
+   * dieser Stelle wäre nur in der Modelltabelle sichtbar und dort doppelt.
+   */
+  readonly categoryHintsForView = computed<Record<string, string>>(() => {
+    const base = this.cascadeHints;
+    if (!this.supermodel()) return { ...base };
+
+    const chefHint = 'Chef der Kette: fährt die laufende Session und verteilt die Arbeit '
+      + 'an die anderen Rollen. Braucht immer mindestens ein aktives Modell.';
+    const out: Record<string, string> = { ...base };
+    for (const pool of this.POOLS) out[`orchestrator-${pool}`] = chefHint;
+    return out;
+  });
 
   /**
    * v0.11.3 — Switcher-spezifischer Override für die ki-models-table.
@@ -383,10 +423,10 @@ export class AppComponent implements OnDestroy {
       cascadeChainLabels: this.failoverChainLabels,
       apiKeysSectionLabels: this.apiKeysSectionLabels,
       providerServersLabels: this.providerServersLabels,
-      cascadeHints: this.cascadeHints,
-      categoryHints: this.cascadeHints,
+      cascadeHints: this.categoryHintsForView(),
+      categoryHints: this.categoryHintsForView(),
       categoryTitles: this.categoryTitles(),
-      categoryOrder: this.cascadeOrder,
+      categoryOrder: this.categoryOrderForView(),
       keylessProviders: this.switcherKeylessProviders,
       defaultCategoryByProvider: this.defaultCategoryByProvider,
       showActiveAction: true,
