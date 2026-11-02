@@ -864,6 +864,123 @@ public class ApiController {
         return true;
     }
 
+    // ─── Repin nach Modell-Mutationen (Konsistenz Zelle ↔ Session) ───────────
+
+    /**
+     * Die Kategorie, aus der das Session-Modell gepinnt wird: Supermodell AN →
+     * {@code orchestrator-{pool}}, AUS → plain {@code {pool}}. Gleiche Herleitung wie
+     * in {@link #setMode}, damit Repin und Pool-Wechsel nie auseinanderlaufen.
+     */
+    private String activeSessionCategory(ObjectNode sw) {
+        String pool = sw.path("pool").asText("cloud");
+        return sw.path("supermodel").asBoolean(false) ? "orchestrator-" + pool : pool;
+    }
+
+    /** Zahl der aktivierten Modelle einer Kategorie. */
+    private int enabledCountOfCategory(String cat) {
+        int n = 0;
+        for (AiModelConfig m : modelSvc.listModels()) {
+            if (cat.equals(m.getCategory()) && Boolean.TRUE.equals(m.getEnabled())) n++;
+        }
+        return n;
+    }
+
+    /**
+     * Schutzregel: eine {@code orchestrator-*}-Zelle darf NIE auf null aktive Modelle
+     * fallen. Der Orchestrator IST das laufende Session-Modell — eine leere Zelle
+     * bedeutet eine Session ohne Modell.
+     *
+     * @return Fehlermeldung, wenn die Mutation die letzte aktive Zeile der Zelle
+     *         treffen würde, sonst {@code null} (= erlaubt).
+     */
+    private String blockIfLastOrchestrator(long id) {
+        AiModelConfig m = modelSvc.findModelById(id).orElse(null);
+        if (m == null || m.getCategory() == null) return null;
+        String cat = m.getCategory();
+        if (!cat.startsWith("orchestrator-")) return null;
+        if (!Boolean.TRUE.equals(m.getEnabled())) return null;
+        if (enabledCountOfCategory(cat) > 1) return null;
+        return cat + " ist eine Orchestrator-Zelle und hätte danach kein aktives Modell mehr. "
+             + "Der Orchestrator fährt die Session — erst ein Ersatzmodell aktivieren, "
+             + "dann dieses abschalten.";
+    }
+
+    /**
+     * Pinnt die Session neu, wenn eine Modell-Mutation die aktive Zelle verändert hat.
+     * Ohne das bleiben {@code _switcher.activeRoute} und {@code model} auf dem alten Top
+     * stehen, bis zufällig ein {@code POST /api/mode} kommt — die Session fährt dann ein
+     * Modell, das in seiner Zelle nicht mehr obenauf (oder gar nicht mehr aktiv) ist.
+     *
+     * Der Restart-Marker wird NUR geschrieben, wenn sich das effektive Session-Ziel
+     * wirklich ändert — ein Toggle in einer unbeteiligten Zeile soll keine laufende
+     * Session neu starten.
+     *
+     * @param touched Kategorien, die die Mutation berührt hat
+     * @return true, wenn neu gepinnt UND der Marker geschrieben wurde
+     */
+    private synchronized boolean repinIfActiveCellAffected(Collection<String> touched, String reason) {
+        ObjectNode cfg = configs.readConfig();
+        ObjectNode sw = cfg.has("_switcher") && cfg.get("_switcher").isObject()
+            ? (ObjectNode) cfg.get("_switcher") : configs.mapper().createObjectNode();
+        String active = activeSessionCategory(sw);
+        if (touched == null || !touched.contains(active)) return false;
+
+        // Rückfallebene: leere aktive Zelle NICHT ins Leere pinnen. Für Orchestrator-
+        // Zellen verhindert das schon blockIfLastOrchestrator(); greift hier also nur
+        // für plain-Pool-Zellen (Supermodell AUS).
+        if (topModelOfCategory(active) == null) {
+            sw.put("sessionStale", true);
+            cfg.set("_switcher", sw);
+            configs.writeConfig(cfg);
+            sse.broadcast("session-stale", Map.of("category", active));
+            return false;
+        }
+
+        String beforeModel = cfg.path("model").asText("");
+        String beforeRoute = sw.path("activeRoute").toString();
+        String beforeProvider = sw.path("provider").asText("");
+
+        String pool = sw.path("pool").asText("cloud");
+        boolean superOn = sw.path("supermodel").asBoolean(false);
+        if (superOn) {
+            pinOrchestratorForPool(cfg, sw, pool);
+            if (!"local".equals(pool)) sw.set("fallback_chain", orchestratorFailoverChain(pool));
+        } else {
+            pinPoolTop(cfg, sw, pool);
+            sw.remove("fallback_chain");
+        }
+        sw.put("chain_position", 0);
+        sw.remove("sessionStale");
+        cfg.set("_switcher", sw);
+        configs.writeConfig(cfg);
+        router.writeRouterConfig();
+
+        boolean changed = !beforeModel.equals(cfg.path("model").asText(""))
+            || !beforeRoute.equals(sw.path("activeRoute").toString())
+            || !beforeProvider.equals(sw.path("provider").asText(""));
+
+        if ("local".equals(pool) || sw.path("activeRoute").isObject()) router.restartRouter();
+
+        if (changed) {
+            configs.writeRestartMarker(reason, null);
+            sse.broadcast("repin", Map.of("category", active, "reason", reason));
+        }
+        return changed;
+    }
+
+    /** Kategorien der Modelle zu den IDs — ohne {@code null}-Kategorien. */
+    private Set<String> categoriesOf(Collection<Long> ids) {
+        Set<String> out = new LinkedHashSet<>();
+        if (ids == null) return out;
+        for (Long id : ids) {
+            if (id == null) continue;
+            modelSvc.findModelById(id)
+                .map(AiModelConfig::getCategory)
+                .ifPresent(out::add);
+        }
+        return out;
+    }
+
     // ─── Wrapper-Endpoints (warn / quota-error / recheck-now / restart) ──────
 
     public static class WarnRequest {
@@ -1048,10 +1165,20 @@ public class ApiController {
         // hier NICHT mehr; das Frontend soll die komplette Matrix sehen.
         ObjectNode sw = configs.getSwitcher();
         boolean supermodel = sw.path("supermodel").asBoolean(false);
-        ArrayNode out = configs.mapper().createArrayNode();
+        List<JsonNode> kept = new ArrayList<>();
         for (JsonNode c : all) {
-            if (matchesModeAllPools(c.path("name").asText(""), supermodel)) out.add(c);
+            if (matchesModeAllPools(c.path("name").asText(""), supermodel)) kept.add(c);
         }
+        // Supermodell AN: die Orchestrator-Zelle zuerst. <ki-cascades-view> ignoriert
+        // den categoryOrder-Input und gruppiert selbst nach Pool — INNERHALB einer
+        // Pool-Gruppe uebernimmt sie aber die Reihenfolge dieser Antwort. Also hier
+        // sortieren, sonst steht der Chef irgendwo zwischen den anderen Rollen.
+        if (supermodel) {
+            kept.sort(Comparator.comparingInt(
+                c -> c.path("name").asText("").startsWith("orchestrator-") ? 0 : 1));
+        }
+        ArrayNode out = configs.mapper().createArrayNode();
+        kept.forEach(out::add);
         return out;
     }
 
@@ -1243,20 +1370,35 @@ public class ApiController {
     }
 
     @PostMapping("/cascade-models/{id}/toggle")
-    public Map<String, Object> toggleCascadeModel(@PathVariable long id, @RequestBody ModelPatchRequest req) {
+    public ResponseEntity<Map<String, Object>> toggleCascadeModel(@PathVariable long id,
+                                                                  @RequestBody ModelPatchRequest req) {
         if (req == null || req.enabled == null)
-            return Map.of("ok", false, "error", "enabled required");
+            return ResponseEntity.badRequest().body(Map.of("ok", false, "error", "enabled required"));
+
+        // Abschalten darf die Orchestrator-Zelle nicht leeren (HTTP 409, kein DB-Write).
+        if (Boolean.FALSE.equals(req.enabled)) {
+            String block = blockIfLastOrchestrator(id);
+            if (block != null)
+                return ResponseEntity.status(HttpStatus.CONFLICT).body(Map.of("ok", false, "error", block));
+        }
+
+        String cat = modelSvc.findModelById(id).map(AiModelConfig::getCategory).orElse(null);
         boolean ok = modelSvc.patchModel(id, Map.of("enabled", req.enabled)).isPresent();
         sse.broadcast("model-toggled", Map.of("id", id, "enabled", req.enabled, "ok", ok));
-        return Map.of("ok", ok, "id", id, "enabled", req.enabled);
+        boolean repinned = ok && cat != null
+            && repinIfActiveCellAffected(Set.of(cat), "model-toggle");
+        return ResponseEntity.ok(Map.of("ok", ok, "id", id, "enabled", req.enabled, "repinned", repinned));
     }
 
     @PostMapping("/cascade-models/{id}/re-enable")
     public Map<String, Object> reEnableCascadeModel(@PathVariable long id) {
+        String cat = modelSvc.findModelById(id).map(AiModelConfig::getCategory).orElse(null);
         boolean ok = modelSvc.patchModel(id,
             Map.of("autoDisabled", Boolean.FALSE, "enabled", Boolean.TRUE)).isPresent();
         sse.broadcast("model-reenabled", Map.of("id", id, "ok", ok));
-        return Map.of("ok", ok, "id", id);
+        boolean repinned = ok && cat != null
+            && repinIfActiveCellAffected(Set.of(cat), "model-re-enable");
+        return Map.of("ok", ok, "id", id, "repinned", repinned);
     }
 
     // ─── Cascade-Models CRUD — lokale DB (Phase K) ───────────────────────────
@@ -1280,7 +1422,12 @@ public class ApiController {
     }
 
     @DeleteMapping("/cascade-models/{id}")
-    public Map<String, Object> deleteCascadeModel(@PathVariable long id) {
+    public ResponseEntity<Map<String, Object>> deleteCascadeModel(@PathVariable long id) {
+        // Löschen darf die Orchestrator-Zelle nicht leeren — gleiche Regel wie beim Toggle.
+        String block = blockIfLastOrchestrator(id);
+        if (block != null)
+            return ResponseEntity.status(HttpStatus.CONFLICT).body(Map.of("ok", false, "error", block));
+
         // Vor dem Delete: Modell-Details merken damit wir nachher entscheiden
         // können ob das gelöschte Modell der Live-aktive war.
         var deleted = modelSvc.findModelById(id);
@@ -1295,7 +1442,9 @@ public class ApiController {
             autoSwitchIfActiveWasDeleted(deleted.get());
         }
 
-        return Map.of("ok", ok, "id", id);
+        boolean repinned = ok && deleted.map(AiModelConfig::getCategory).isPresent()
+            && repinIfActiveCellAffected(Set.of(deleted.get().getCategory()), "model-delete");
+        return ResponseEntity.ok(Map.of("ok", ok, "id", id, "repinned", repinned));
     }
 
     /**
@@ -1371,7 +1520,11 @@ public class ApiController {
     public Map<String, Object> reorderCascadeModels(@RequestBody ReorderRequest req) {
         boolean ok = req != null && req.orderedIds != null && modelSvc.reorderModels(req.orderedIds);
         sse.broadcast("models-reordered", Map.of("ok", ok));
-        return Map.of("ok", ok);
+        // Umsortieren kann ein anderes Modell an die Spitze der aktiven Zelle heben —
+        // dann ist das Session-Modell ein anderes als vorher.
+        boolean repinned = ok
+            && repinIfActiveCellAffected(categoriesOf(req.orderedIds), "model-reorder");
+        return Map.of("ok", ok, "repinned", repinned);
     }
 
     // ─── Generic settingKey-basierte Keys — lokale DB (Phase K) ──────────────
@@ -1479,15 +1632,33 @@ public class ApiController {
      * greift. Der Switcher-eigene modelSvc kennt das Feld nicht.
      */
     @PutMapping("/ai-models/{id}")
-    public Map<String, Object> aiModelsUpdate(@PathVariable long id, @RequestBody Map<String, Object> body) {
+    public ResponseEntity<Map<String, Object>> aiModelsUpdate(@PathVariable long id,
+                                                              @RequestBody Map<String, Object> body) {
+        // Ein PUT kann ein Modell deaktivieren ODER aus seiner Kategorie herausziehen —
+        // beides kann die Orchestrator-Zelle leeren.
+        boolean disabling = Boolean.FALSE.equals(body.get("enabled"));
+        boolean movingOut = body.containsKey("category");
+        if (disabling || movingOut) {
+            String block = blockIfLastOrchestrator(id);
+            if (block != null)
+                return ResponseEntity.status(HttpStatus.CONFLICT).body(Map.of("ok", false, "error", block));
+        }
+
+        Set<String> touched = new LinkedHashSet<>();
+        modelSvc.findModelById(id).map(AiModelConfig::getCategory).ifPresent(touched::add);
+
         boolean ok = cascade.patchModel(id, body);
         sse.broadcast("model-updated", Map.of("id", id, "ok", ok));
-        return ok ? Map.of("ok", true, "id", id)
-                  : Map.of("ok", false, "error", "llm-cascade upstream failed");
+        if (!ok) return ResponseEntity.ok(Map.of("ok", false, "error", "llm-cascade upstream failed"));
+
+        // Nach dem Patch erneut lesen — die Kategorie kann sich gerade geändert haben.
+        modelSvc.findModelById(id).map(AiModelConfig::getCategory).ifPresent(touched::add);
+        boolean repinned = repinIfActiveCellAffected(touched, "model-update");
+        return ResponseEntity.ok(Map.of("ok", true, "id", id, "repinned", repinned));
     }
 
     @DeleteMapping("/ai-models/{id}")
-    public Map<String, Object> aiModelsDelete(@PathVariable long id) {
+    public ResponseEntity<Map<String, Object>> aiModelsDelete(@PathVariable long id) {
         return deleteCascadeModel(id);
     }
 
@@ -1497,7 +1668,8 @@ public class ApiController {
     }
 
     @PostMapping("/ai-models/{id}/toggle")
-    public Map<String, Object> aiModelsToggle(@PathVariable long id, @RequestBody ModelPatchRequest req) {
+    public ResponseEntity<Map<String, Object>> aiModelsToggle(@PathVariable long id,
+                                                              @RequestBody ModelPatchRequest req) {
         return toggleCascadeModel(id, req);
     }
 
