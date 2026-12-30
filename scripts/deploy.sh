@@ -15,9 +15,9 @@
 #    - SSH-Key auf dem Server hinterlegt
 #    - Auf dem Server: docker, docker compose verfuegbar
 #
-#  Ergebnis:
-#    Prod-Variante:  http://187.127.77.111:2000   (Default)
-#    Dev-Variante:   http://187.127.77.111:2010   (mit zweitem Arg "dev")
+#  Ergebnis (Ports sind nur auf dem Server selbst erreichbar, Zugriff per SSH-Tunnel):
+#    Prod-Variante:  Port 2000   (Default)
+#    Dev-Variante:   Port 2010   (mit zweitem Arg "dev")
 # ============================================================================
 set -e
 
@@ -89,7 +89,7 @@ services:
   switcher-frontend:
     container_name: ${PROJECT}-frontend
     ports: !override
-      - "${PORT}:80"
+      - "127.0.0.1:${PORT}:80"
   router:
     container_name: ${PROJECT}-router
   llm-cascade:
@@ -118,6 +118,8 @@ if [ "$VARIANT" = "prod" ]; then
 fi
 
 # 5) Up
+# Der Router haengt nur diese Datei ein; sie muss vor dem Start da sein.
+ROUTER_CFG="$HOME/.claude/router-config.json"; [ -f "$ROUTER_CFG" ] || { mkdir -p "$HOME/.claude"; echo '{"Providers":[],"Router":{}}' > "$ROUTER_CFG"; }
 docker compose -p "$PROJECT" up -d --build
 docker compose -p "$PROJECT" ps
 REMOTE
@@ -126,8 +128,10 @@ cat <<EOF
 
 =================================================================
  Switcher Deploy fertig (Branch: $BRANCH, Variante: $VARIANT)
-   Frontend     http://$REMOTE_HOST:$PORT
-   Router       http://$REMOTE_HOST:3456  (host-port unveraendert)
+   Ports sind nur auf dem Server selbst erreichbar. Zugriff per SSH-Tunnel:
+     ssh -N -L 12000:127.0.0.1:$PORT $REMOTE_USER@$REMOTE_HOST
+   Frontend     http://localhost:12000
+   Router       Port 3456, nur auf dem Server
 
  Auf Server-Container: $PROJECT-*
    *-backend, *-frontend, *-router, *-llm-cascade, *-db

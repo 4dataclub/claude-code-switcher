@@ -11,9 +11,9 @@
 #    - SSH-Key auf dem Server hinterlegt
 #    - Auf dem Server: docker, docker compose verfuegbar
 #
-#  Ergebnis:
-#    Prod-Variante:  http://187.127.77.111:2000   (Default)
-#    Dev-Variante:   http://187.127.77.111:2010   (mit zweitem Arg "dev")
+#  Ergebnis (Ports sind nur auf dem Server selbst erreichbar, Zugriff per SSH-Tunnel):
+#    Prod-Variante:  Port 2000   (Default)
+#    Dev-Variante:   Port 2010   (mit zweitem Arg "dev")
 # ============================================================================
 $ErrorActionPreference = "Stop"
 
@@ -80,7 +80,7 @@ services:
   switcher-frontend:
     container_name: ${PROJECT}-frontend
     ports: !override
-      - "${PORT}:80"
+      - "127.0.0.1:${PORT}:80"
   router:
     container_name: ${PROJECT}-router
   llm-cascade:
@@ -102,6 +102,8 @@ if [ "$VARIANT" = "prod" ]; then
   done
 fi
 
+# Der Router haengt nur diese Datei ein; sie muss vor dem Start da sein.
+ROUTER_CFG="$HOME/.claude/router-config.json"; [ -f "$ROUTER_CFG" ] || { mkdir -p "$HOME/.claude"; echo '{"Providers":[],"Router":{}}' > "$ROUTER_CFG"; }
 docker compose -p "$PROJECT" up -d --build
 docker compose -p "$PROJECT" ps
 '@
@@ -115,6 +117,8 @@ $remoteScript | & ssh "${REMOTE_USER}@${REMOTE_HOST}" "$envPrefix bash -s"
 Write-Host ""
 Write-Host "=================================================================" -ForegroundColor Green
 Write-Host " Switcher Deploy fertig (Branch: $Branch, Variante: $Variant)"   -ForegroundColor Green
-Write-Host "   Frontend     http://${REMOTE_HOST}:${Port}"                   -ForegroundColor Green
-Write-Host "   Router       http://${REMOTE_HOST}:3456"                      -ForegroundColor Green
+Write-Host "   Ports sind nur auf dem Server selbst erreichbar. Zugriff per SSH-Tunnel:" -ForegroundColor Green
+Write-Host "     ssh -N -L 12000:127.0.0.1:$Port ${REMOTE_USER}@${REMOTE_HOST}"   -ForegroundColor Green
+Write-Host "   Frontend     http://localhost:12000"                          -ForegroundColor Green
+Write-Host "   Router       Port 3456, nur auf dem Server"                   -ForegroundColor Green
 Write-Host "================================================================="  -ForegroundColor Green

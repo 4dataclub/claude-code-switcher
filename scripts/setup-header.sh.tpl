@@ -156,6 +156,8 @@ if command -v docker >/dev/null 2>&1; then
       echo "  ⚠ SWITCHER_GPU=${SWITCHER_GPU} nicht unterstützt (nur 'nvidia' vorgebaut) → CPU-Modus" ;;
   esac
 
+  # Der Router haengt nur diese Datei ein; sie muss vor dem Start da sein.
+  ROUTER_CFG="$HOME/.claude/router-config.json"; [ -f "$ROUTER_CFG" ] || { mkdir -p "$HOME/.claude"; echo '{"Providers":[],"Router":{}}' > "$ROUTER_CFG"; }
   echo "▸ Baue + starte Stack (ohne in-stack Ollama)"
   $DC $CF up -d --build 2>&1 | tail -5
 

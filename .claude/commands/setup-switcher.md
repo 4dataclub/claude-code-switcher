@@ -76,7 +76,10 @@ Bei `arm64` (Apple Silicon, ARM-Server): Schritt 4 überspringen, Originalimage 
 ### Schritt 5 -- Docker-Container bauen und starten
 
 ```bash
-cd ~/claude-switcher && docker compose up -d --build
+cd ~/claude-switcher
+# Der Router haengt nur diese Datei ein; sie muss vor dem Start da sein.
+ROUTER_CFG="$HOME/.claude/router-config.json"; [ -f "$ROUTER_CFG" ] || { mkdir -p "$HOME/.claude"; echo '{"Providers":[],"Router":{}}' > "$ROUTER_CFG"; }
+docker compose up -d --build
 ```
 
 Im Hintergrund starten und auf Abschluss warten. Erfolgskriterium: alle Container `Up`:

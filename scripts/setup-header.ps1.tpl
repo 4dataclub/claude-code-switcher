@@ -187,6 +187,13 @@ if ($dockerOk) {
         Write-Host "  ✓ llm-cascade-Source bereits vorhanden → kein erneuter Clone" -ForegroundColor Green
     }
     $ComposeFiles = @('-f','docker-compose.yml','-f','docker-compose.amd64.yml')
+    # Der Router haengt nur diese Datei ein; sie muss vor dem Start da sein (ohne BOM).
+    $ClaudeHome = Join-Path $(if ($env:HOME) { $env:HOME } else { $env:USERPROFILE }) '.claude'
+    $RouterCfg  = Join-Path $ClaudeHome 'router-config.json'
+    if (-not (Test-Path $RouterCfg -PathType Leaf)) {
+        New-Item -Path $ClaudeHome -ItemType Directory -Force | Out-Null
+        [System.IO.File]::WriteAllText($RouterCfg, '{"Providers":[],"Router":{}}')
+    }
     Write-Host "▸ Baue + starte Stack (ohne in-stack Ollama)" -ForegroundColor Cyan
     & docker compose @ComposeFiles up -d --build 2>&1 | Select-Object -Last 5
 

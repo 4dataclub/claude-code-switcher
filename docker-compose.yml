@@ -39,7 +39,7 @@ services:
   switcher-frontend:
     build: ./angular-frontend
     container_name: claude-switcher-frontend-1
-    ports: ["2000:80"]
+    ports: ["127.0.0.1:2000:80"]   # nur lokal binden
     depends_on:
       - switcher-backend
     restart: unless-stopped
@@ -49,9 +49,15 @@ services:
     container_name: claude-switcher-router-1
     ports:
       # Host:3456 → Container:3457 (socat) → 127.0.0.1:3456 (ccr internal)
-      - "3456:3457"
+      - "127.0.0.1:3456:3457"
     volumes:
-      - ${HOME:-${USERPROFILE}}/.claude:/host-claude:ro
+      # Nur die eine Datei, die der Router beim Start liest. Setup/Deploy legen sie an.
+      - type: bind
+        source: ${HOME:-${USERPROFILE}}/.claude/router-config.json
+        target: /host-claude/router-config.json
+        read_only: true
+        bind:
+          create_host_path: false
     environment:
       - NON_INTERACTIVE_MODE=true
       - LOG_LEVEL=info
