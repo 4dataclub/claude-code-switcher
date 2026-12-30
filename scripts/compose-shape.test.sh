@@ -7,27 +7,28 @@ PASS=0; FAIL=0
 ok() { echo "  ok: $1"; PASS=$((PASS+1)); }
 no() { echo "  FAIL: $1"; FAIL=$((FAIL+1)); }
 
+# Ausgabe erst einsammeln: mit pipefail kippt `... | grep -q` zufaellig (SIGPIPE).
 # 1. Default-Profil startet KEIN ollama (Service hinter local-llm).
-if docker compose config --services 2>/dev/null | grep -qx ollama; then
+if grep -qx ollama <<<"$(docker compose config --services 2>/dev/null)"; then
   no "ollama darf im Default-Profil nicht erscheinen"
 else
   ok "ollama nur unter Profil local-llm"
 fi
 # 2. Mit Profil erscheint ollama.
-if docker compose --profile local-llm config --services 2>/dev/null | grep -qx ollama; then
+if grep -qx ollama <<<"$(docker compose --profile local-llm config --services 2>/dev/null)"; then
   ok "ollama erscheint mit --profile local-llm"
 else
   no "ollama fehlt trotz --profile local-llm"
 fi
 # 3. llm-cascade hat host.docker.internal extra_host.
 # docker compose config normalisiert Doppelpunkt→Gleichzeichen; beide Formen prüfen.
-if docker compose config 2>/dev/null | grep -qE 'host\.docker\.internal[:=]host-gateway'; then
+if grep -qE 'host\.docker\.internal[:=]host-gateway' <<<"$(docker compose config 2>/dev/null)"; then
   ok "llm-cascade extra_hosts host.docker.internal gesetzt"
 else
   no "extra_hosts host.docker.internal fehlt"
 fi
 # 4. Kein gemma3:4b-Pull mehr im ollama-Entrypoint.
-if docker compose --profile local-llm config 2>/dev/null | grep -q 'gemma3:4b'; then
+if grep -q 'gemma3:4b' <<<"$(docker compose --profile local-llm config 2>/dev/null)"; then
   no "alter gemma3:4b-Pull noch im Entrypoint"
 else
   ok "kein gemma3:4b-Pull mehr"
@@ -54,15 +55,15 @@ done
 # 6. Der Router bekommt nur router-config.json, und Docker legt keinen Ordner an ihrer Stelle an.
 R="$(docker compose config router 2>/dev/null)"
 if [ "$(printf '%s\n' "$R" | grep -c 'source: ')" -eq 1 ] \
-   && printf '%s\n' "$R" | grep -qE 'source: .*/\.claude/router-config\.json$' \
-   && printf '%s\n' "$R" | grep -q 'create_host_path: false'; then
+   && grep -qE 'source: .*/\.claude/router-config\.json$' <<<"$R" \
+   && grep -q 'create_host_path: false' <<<"$R"; then
   ok "router haengt nur router-config.json ein"
 else no "router haengt mehr als router-config.json ein"; fi
 
 # 6b. Der Startbefehl kopiert genau die eingehaengte Datei, sonst laeuft der Router
 #     still mit leerer Konfiguration.
 target="$(printf '%s\n' "$R" | awk '$1=="target:" && $2 ~ /router-config\.json$/ {print $2; exit}')"
-if [ -n "$target" ] && printf '%s\n' "$R" | grep -qF "cp $target /root/.claude-code-router/config.json"; then
+if [ -n "$target" ] && grep -qF "cp $target /root/.claude-code-router/config.json" <<<"$R"; then
   ok "router startet mit der eingehaengten Datei"
 else no "router liest nicht die eingehaengte Datei (${target:-kein Ziel})"; fi
 
