@@ -59,6 +59,13 @@ if [ "$(printf '%s\n' "$R" | grep -c 'source: ')" -eq 1 ] \
   ok "router haengt nur router-config.json ein"
 else no "router haengt mehr als router-config.json ein"; fi
 
+# 6b. Der Startbefehl kopiert genau die eingehaengte Datei, sonst laeuft der Router
+#     still mit leerer Konfiguration.
+target="$(printf '%s\n' "$R" | awk '$1=="target:" && $2 ~ /router-config\.json$/ {print $2; exit}')"
+if [ -n "$target" ] && printf '%s\n' "$R" | grep -qF "cp $target /root/.claude-code-router/config.json"; then
+  ok "router startet mit der eingehaengten Datei"
+else no "router liest nicht die eingehaengte Datei (${target:-kein Ziel})"; fi
+
 # 7. Setup und Deploy legen die Datei an, falls sie fehlt (vor dem Start), und ueberschreiben nichts.
 EMPTY='{"Providers":[],"Router":{}}'
 for s in scripts/setup-header.sh.tpl scripts/deploy.sh scripts/deploy.ps1 setup.sh; do
